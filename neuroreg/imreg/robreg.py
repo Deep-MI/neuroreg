@@ -153,6 +153,46 @@ def _convert_vox_transform_between_grids(
     return (torch.inverse(trg_to) @ ras_to_ras @ src_to).to(dtype=transform.dtype)
 
 
+def _isotropic_shape(shape: Any, affine: np.ndarray, isosize: float) -> tuple[int, int, int]:
+    """Return the isotropic grid size covering an image's field of view.
+
+    FreeSurfer's ``MyMRI::findRightSize``; the ``1e-4`` keeps floating point
+    noise from adding a phantom voxel when the field of view is a whole number
+    of isotropic voxels.
+    """
+    zooms = np.linalg.norm(np.asarray(affine, dtype=np.float64)[:3, :3], axis=0)
+    return tuple(
+        max(1, int(np.ceil(int(s) * z / isosize - 1e-4))) for s, z in zip(tuple(shape)[:3], zooms, strict=True)
+    )
+
+
+def _resample_isotropic_padded(
+    image: Tensor, affine: np.ndarray, isosize: float, shape: tuple[int, int, int]
+) -> tuple[Tensor, Tensor, Tensor]:
+    """Resample to an isotropic grid of ``shape``, zero outside the image's own field of view.
+
+    The border padding keeps the spline's value just past the field of view,
+    as FreeSurfer does, but a grid padded to the other image's size would
+    otherwise fill whole slabs with smeared edge intensities that look like
+    structure. Voxels whose nearest source voxel lies outside the image are
+    therefore set to zero.
+    """
+    resampled, iso_affine, rvox = resample_isotropic_tensor(
+        image, affine, isosize, out_shape=shape, mode="cubic", padding_mode="border"
+    )
+    if shape != _isotropic_shape(image.shape, affine, isosize):
+        inside, _, _ = resample_isotropic_tensor(
+            torch.ones_like(image, dtype=torch.float32),
+            affine,
+            isosize,
+            out_shape=shape,
+            mode="nearest",
+            padding_mode="zeros",
+        )
+        resampled = resampled * inside.to(dtype=resampled.dtype)
+    return resampled, iso_affine, rvox
+
+
 def _source_axis_order(v2v: np.ndarray) -> list[int]:
     """Return FreeSurfer's signed 1-based target axis for each source voxel axis.
 
@@ -458,12 +498,17 @@ def register_irls_pyramid(
         # padding_mode="border" keeps the spline's mirror-extrapolated value just past
         # the source FOV (as FreeSurfer does) instead of zeroing it, which would delete
         # a brain slab when the iso grid extends slightly beyond the moving image.
-        src_iso, src_iso_aff, Rsrc = resample_isotropic_tensor(
-            src, src_affine_np, isosize, mode="cubic", padding_mode="border"
-        )
-        trg_iso, trg_iso_aff, Rtrg = resample_isotropic_tensor(
-            trg, trg_affine_np, isosize, mode="cubic", padding_mode="border"
-        )
+        src_shape = _isotropic_shape(src.shape, src_affine_np, isosize)
+        trg_shape = _isotropic_shape(trg.shape, trg_affine_np, isosize)
+        if symmetric:
+            # As FreeSurfer's Registration::setSourceAndTarget: both grids get the
+            # larger size per axis. The halfway images are sampled on one shared
+            # lattice, so swapping source and target sees the same voxels and
+            # gives the inverse transform; with each image's own size the
+            # source's field of view decided which voxels counted.
+            src_shape = trg_shape = tuple(max(s, t) for s, t in zip(src_shape, trg_shape, strict=True))
+        src_iso, src_iso_aff, Rsrc = _resample_isotropic_padded(src, src_affine_np, isosize, src_shape)
+        trg_iso, trg_iso_aff, Rtrg = _resample_isotropic_padded(trg, trg_affine_np, isosize, trg_shape)
         src_mask_iso = None
         trg_mask_iso = None
         if src_mask is not None:

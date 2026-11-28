@@ -393,3 +393,32 @@ def test_robreg_registers_images_of_opposite_handedness(target_axcodes):
 
     assert r2r[:3, :3] == pytest.approx(np.eye(3), abs=1e-3)
     assert r2r[:3, 3] == pytest.approx(np.zeros(3), abs=0.05)
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_symmetric_registration_samples_both_images_on_one_lattice(monkeypatch: pytest.MonkeyPatch, symmetric):
+    # As FreeSurfer: in symmetric mode both isotropic images get the larger size
+    # per axis, so swapping source and target sees the same voxels. On their own
+    # lattices the source's field of view decided which voxels counted, and a
+    # Skyra/7T pair registered 1.4 mm differently in the two directions.
+    shapes: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+
+    def fake_register_irls(src, trg, *, initial_transform=None, **_):
+        shapes.append((tuple(src.shape), tuple(trg.shape)))
+        return initial_transform.clone(), {"weights": None, "valid_mask": None, "image_shape": tuple(trg.shape)}
+
+    monkeypatch.setattr("neuroreg.imreg.robreg.register_irls", fake_register_irls)
+    src = torch.rand((40, 30, 36))
+    trg = torch.rand((24, 44, 30))
+    affine = torch.eye(4)
+
+    register_irls_pyramid(
+        src, trg, src_affine=affine, trg_affine=affine, init_type="header", symmetric=symmetric, nmax=1
+    )
+
+    assert shapes
+    if symmetric:
+        assert all(s == t for s, t in shapes)
+        assert shapes[-1][0] == (40, 44, 36)
+    else:
+        assert shapes[-1] == ((40, 30, 36), (24, 44, 30))
