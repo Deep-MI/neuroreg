@@ -402,8 +402,6 @@
     <span class="n">trg_affine</span><span class="p">:</span> <span class="n">Tensor</span><span class="p">,</span>
     <span class="n">dtype</span><span class="p">:</span> <span class="n">torch</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
     <span class="n">init_transform</span><span class="p">:</span> <span class="n">InitTransformLike</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">init_lta</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">initial_r2r</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
 <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Resolve explicit transform initialization into voxel coordinates.</span>
 
@@ -419,10 +417,6 @@
 <span class="sd">        Unified explicit transform specification. This may be an LTA filename,</span>
 <span class="sd">        an in-memory :class:`LTA`, or a 4 x 4 RAS-to-RAS matrix stored as a</span>
 <span class="sd">        NumPy array or torch tensor.</span>
-<span class="sd">    init_lta : str, optional</span>
-<span class="sd">        Backward-compatible alias for file-based initialization.</span>
-<span class="sd">    initial_r2r : Tensor or ndarray, optional</span>
-<span class="sd">        Backward-compatible alias for in-memory RAS-to-RAS initialization.</span>
 
 <span class="sd">    Returns</span>
 <span class="sd">    -------</span>
@@ -432,24 +426,12 @@
 
 <span class="sd">    Raises</span>
 <span class="sd">    ------</span>
-<span class="sd">    ValueError</span>
-<span class="sd">        If more than one explicit initialization input is provided.</span>
 <span class="sd">    TypeError</span>
 <span class="sd">        If the provided transform specification is unsupported.</span>
 <span class="sd">    """</span>
-    <span class="n">provided</span> <span class="o">=</span> <span class="p">[</span>
-        <span class="p">(</span><span class="s2">"init_transform"</span><span class="p">,</span> <span class="n">init_transform</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"init_lta"</span><span class="p">,</span> <span class="n">init_lta</span><span class="p">),</span>
-        <span class="p">(</span><span class="s2">"initial_r2r"</span><span class="p">,</span> <span class="n">initial_r2r</span><span class="p">),</span>
-    <span class="p">]</span>
-    <span class="n">non_null</span> <span class="o">=</span> <span class="p">[(</span><span class="n">name</span><span class="p">,</span> <span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">provided</span> <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">]</span>
-    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">non_null</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">:</span>
-        <span class="n">names</span> <span class="o">=</span> <span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">name</span> <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">non_null</span><span class="p">)</span>
-        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Specify at most one explicit initialization transform, got: </span><span class="si">{</span><span class="n">names</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
-    <span class="k">if</span> <span class="ow">not</span> <span class="n">non_null</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">init_transform</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
         <span class="k">return</span> <span class="kc">None</span>
-
-    <span class="n">_</span><span class="p">,</span> <span class="n">spec</span> <span class="o">=</span> <span class="n">non_null</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="n">spec</span> <span class="o">=</span> <span class="n">init_transform</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">spec</span><span class="p">,</span> <span class="p">(</span><span class="nb">str</span><span class="p">,</span> <span class="n">Path</span><span class="p">)):</span>
         <span class="n">logger</span><span class="o">.</span><span class="n">info</span><span class="p">(</span><span class="s2">"Loading init transform from LTA: </span><span class="si">%s</span><span class="s2">"</span><span class="p">,</span> <span class="n">spec</span><span class="p">)</span>
         <span class="n">init_r2r</span> <span class="o">=</span> <span class="n">LTA</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">spec</span><span class="p">)</span><span class="o">.</span><span class="n">r2r</span><span class="p">()</span>
@@ -733,8 +715,6 @@
     <span class="n">return_v2v</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">False</span><span class="p">,</span>
     <span class="n">init_type</span><span class="p">:</span> <span class="n">InitType</span> <span class="o">=</span> <span class="s2">"centroid"</span><span class="p">,</span>
     <span class="n">init_transform</span><span class="p">:</span> <span class="n">InitTransformLike</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">init_lta</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
-    <span class="n">initial_r2r</span><span class="p">:</span> <span class="n">Tensor</span> <span class="o">|</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="n">dof</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">6</span><span class="p">,</span>
     <span class="n">nmax</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">5</span><span class="p">,</span>
     <span class="n">sat</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">6.0</span><span class="p">,</span>
@@ -775,12 +755,6 @@
 <span class="sd">        Unified explicit initialization transform. This may be an LTA filename,</span>
 <span class="sd">        an in-memory :class:`LTA`, or a 4 x 4 RAS-to-RAS matrix stored as a</span>
 <span class="sd">        NumPy array or torch tensor. When provided, it overrides ``init_type``.</span>
-<span class="sd">    init_lta : str, optional</span>
-<span class="sd">        Backward-compatible alias for file-based initialization. Prefer</span>
-<span class="sd">        ``init_transform``.</span>
-<span class="sd">    initial_r2r : Tensor or ndarray, optional</span>
-<span class="sd">        Backward-compatible alias for in-memory RAS-to-RAS initialization.</span>
-<span class="sd">        Prefer ``init_transform``.</span>
 <span class="sd">    dof : int, default=6</span>
 <span class="sd">        Degrees of freedom. The public IRLS path currently supports rigid</span>
 <span class="sd">        registration only, so this must remain ``6``.</span>
@@ -837,8 +811,6 @@
         <span class="n">trg_affine</span><span class="o">=</span><span class="n">trg_aff</span><span class="p">,</span>
         <span class="n">dtype</span><span class="o">=</span><span class="n">src_data</span><span class="o">.</span><span class="n">dtype</span><span class="p">,</span>
         <span class="n">init_transform</span><span class="o">=</span><span class="n">init_transform</span><span class="p">,</span>
-        <span class="n">init_lta</span><span class="o">=</span><span class="n">init_lta</span><span class="p">,</span>
-        <span class="n">initial_r2r</span><span class="o">=</span><span class="n">initial_r2r</span><span class="p">,</span>
     <span class="p">)</span>
 
     <span class="n">run_device</span> <span class="o">=</span> <span class="n">_resolve_robreg_device</span><span class="p">(</span><span class="n">device</span><span class="p">)</span>
