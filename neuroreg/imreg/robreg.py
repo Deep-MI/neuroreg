@@ -13,12 +13,13 @@ import torch
 from torch import Tensor
 
 from ..image import build_gaussian_pyramid, get_pyramid_limits, load_image, save_image
-from ..image.map import coerce_image_data_3d, resample_isotropic_tensor
+from ..image.map import coerce_image_data_3d
 from ..image.masking import as_mask_tensor_and_affine, build_binary_mask_pyramid
 from ..transforms import LINEAR_RAS_TO_RAS, LINEAR_VOX_TO_VOX, LTA, convert_transform_type
 from .device import resolve_torch_device
 from .init import InitType, get_init_vox2vox, resolve_init_type
 from .irls import move_tensor, register_irls
+from .prepare import prepare_pair
 
 ImageLike = str | Path | Any | Tensor
 InitTransformLike = str | Path | LTA | Tensor | np.ndarray
@@ -151,134 +152,6 @@ def _convert_vox_transform_between_grids(
 
     ras_to_ras = trg_from @ T @ torch.inverse(src_from)
     return (torch.inverse(trg_to) @ ras_to_ras @ src_to).to(dtype=transform.dtype)
-
-
-def _isotropic_shape(shape: Any, affine: np.ndarray, isosize: float) -> tuple[int, int, int]:
-    """Return the isotropic grid size covering an image's field of view.
-
-    FreeSurfer's ``MyMRI::findRightSize``; the ``1e-4`` keeps floating point
-    noise from adding a phantom voxel when the field of view is a whole number
-    of isotropic voxels.
-    """
-    zooms = np.linalg.norm(np.asarray(affine, dtype=np.float64)[:3, :3], axis=0)
-    return tuple(
-        max(1, int(np.ceil(int(s) * z / isosize - 1e-4))) for s, z in zip(tuple(shape)[:3], zooms, strict=True)
-    )
-
-
-def _resample_isotropic_padded(
-    image: Tensor, affine: np.ndarray, isosize: float, shape: tuple[int, int, int]
-) -> tuple[Tensor, Tensor, Tensor]:
-    """Resample to an isotropic grid of ``shape``, zero outside the image's own field of view.
-
-    The border padding keeps the spline's value just past the field of view,
-    as FreeSurfer does, but a grid padded to the other image's size would
-    otherwise fill whole slabs with smeared edge intensities that look like
-    structure. Voxels whose nearest source voxel lies outside the image are
-    therefore set to zero.
-    """
-    resampled, iso_affine, rvox = resample_isotropic_tensor(
-        image, affine, isosize, out_shape=shape, mode="cubic", padding_mode="border"
-    )
-    if shape != _isotropic_shape(image.shape, affine, isosize):
-        inside, _, _ = resample_isotropic_tensor(
-            torch.ones_like(image, dtype=torch.float32),
-            affine,
-            isosize,
-            out_shape=shape,
-            mode="nearest",
-            padding_mode="zeros",
-        )
-        resampled = resampled * inside.to(dtype=resampled.dtype)
-    return resampled, iso_affine, rvox
-
-
-def _source_axis_order(v2v: np.ndarray) -> list[int]:
-    """Return FreeSurfer's signed 1-based target axis for each source voxel axis.
-
-    Port of the axis choice in ``Registration::reorientSource``: each source
-    axis goes to the target axis it is most aligned with in the source to
-    target voxel transform, with the sign of that alignment, and conflicts are
-    resolved as FreeSurfer does.
-    """
-    m = np.asarray(v2v, dtype=np.float64)[:3, :3]
-
-    def signed(axis: int, column: int) -> int:
-        return -axis if m[axis - 1, column] < 0.0 else axis
-
-    axes = [signed(int(np.argmax(np.abs(m[:, column]))) + 1, column) for column in range(3)]
-    if abs(axes[0]) * abs(axes[1]) * abs(axes[2]) != 6:
-        xd, yd, zd = (abs(a) for a in axes)
-        if xd == 2 and yd == 1:
-            axes[2] = signed(3, 2)
-        elif xd == 3 and zd == 1:
-            axes[1] = signed(2, 1)
-        elif yd == 3 and zd == 2:
-            axes[0] = signed(1, 0)
-        else:
-            axes = [signed(1, 0), signed(2, 1), signed(3, 2)]
-    return axes
-
-
-def _reorient_source(
-    src: Tensor,
-    src_mask: Tensor | None,
-    src_affine: Tensor,
-    trg_affine: Tensor,
-    initial_transform: Tensor | None,
-) -> tuple[Tensor, Tensor | None, Tensor, Tensor | None, Tensor | None]:
-    """Reorder the source voxel axes to match the target, as FreeSurfer does.
-
-    Port of ``Registration::reorientSource``: the source axes are permuted and
-    flipped so that the starting voxel to voxel transform (the explicit
-    initialization, else the headers) is close to the identity. Without this a
-    source and target of opposite handedness (LIA against RAS) give a voxel
-    transform with a negative determinant, which no rigid update, and in
-    particular not the symmetric halfway square root, can represent.
-
-    Returns
-    -------
-    src, src_mask, src_affine, initial_transform : Tensor or None
-        The inputs expressed in the reordered source voxel grid.
-    reorder : Tensor or None
-        Reordered to original source voxel transform, or ``None`` when the
-        axes already match.
-    """
-    src_affine_np = src_affine.detach().cpu().double().numpy()
-    if initial_transform is not None:
-        v2v = initial_transform.detach().cpu().double().numpy()
-    else:
-        v2v = np.linalg.inv(trg_affine.detach().cpu().double().numpy()) @ src_affine_np
-    axes = _source_axis_order(v2v)
-    if axes == [1, 2, 3]:
-        return src, src_mask, src_affine, initial_transform, None
-
-    new_axis = [abs(a) - 1 for a in axes]
-    order = [0, 0, 0]
-    for old, new in enumerate(new_axis):
-        order[new] = old
-    flips = [new for new, a in zip(new_axis, axes, strict=True) if a < 0]
-    old_shape = [int(v) for v in src.shape[:3]]
-    reorder_np = np.zeros((4, 4), dtype=np.float64)
-    reorder_np[3, 3] = 1.0
-    for old, (new, a) in enumerate(zip(new_axis, axes, strict=True)):
-        reorder_np[old, new] = 1.0 if a > 0 else -1.0
-        if a < 0:
-            reorder_np[old, 3] = old_shape[old] - 1
-
-    def apply(volume: Tensor) -> Tensor:
-        out = volume.permute(*order)
-        return (out.flip(flips) if flips else out).contiguous()
-
-    reorder = torch.from_numpy(reorder_np)
-    new_affine = torch.from_numpy(src_affine_np @ reorder_np).to(device=src_affine.device, dtype=src_affine.dtype)
-    new_init = (
-        (initial_transform.double() @ reorder.to(initial_transform.device)).to(dtype=initial_transform.dtype)
-        if initial_transform is not None
-        else None
-    )
-    logger.info("Reordering source axes to fit the target: %s", axes)
-    return apply(src), apply(src_mask) if src_mask is not None else None, new_affine, new_init, reorder
 
 
 def _resolve_initial_transform(
@@ -474,161 +347,64 @@ def register_irls_pyramid(
 
     resolved_init_type = resolve_init_type(init_type=init_type, default_init_type="centroid")
 
-    reorder = None
-    if src_affine is not None and trg_affine is not None:
-        src, src_mask, src_affine, initial_transform, reorder = _reorient_source(
-            src, src_mask, src_affine, trg_affine, initial_transform
-        )
+    if isotropic and (src_affine is None or trg_affine is None):
+        raise ValueError("src_affine and trg_affine required when isotropic=True")
+    identity = torch.eye(4, dtype=torch.float64)
+    # Axis reordering, the shared isotropic lattice in symmetric mode and zero
+    # outside each field of view, shared with the gradient-descent pyramid.
+    prepared = prepare_pair(
+        src,
+        trg,
+        src_affine if src_affine is not None else identity,
+        trg_affine if trg_affine is not None else identity,
+        src_mask=src_mask,
+        trg_mask=trg_mask,
+        initial_v2v=initial_transform,
+        isotropic=isotropic,
+        isotropic_size=isotropic_size,
+        symmetric=symmetric,
+    )
+    if verbose and prepared.isosize is not None:
+        logger.info("Isotropic resampling: isosize=%.4f mm", prepared.isosize)
+        logger.info("  Src resampled: %s → %s", src.shape, prepared.src.shape)
+        logger.info("  Trg resampled: %s → %s", trg.shape, prepared.trg.shape)
+    src_p = prepared.src.to(device=src.device)
+    trg_p = prepared.trg.to(device=trg.device)
+    src_reg_affine = prepared.src_affine.to(device=src.device, dtype=src.dtype)
+    trg_reg_affine = prepared.trg_affine.to(device=trg.device, dtype=trg.dtype)
 
-    if isotropic:
-        if src_affine is None or trg_affine is None:
-            raise ValueError("src_affine and trg_affine required when isotropic=True")
-
-        src_affine_np = src_affine.detach().cpu().numpy()
-        trg_affine_np = trg_affine.detach().cpu().numpy()
-        src_zooms = np.linalg.norm(src_affine_np[:3, :3], axis=0)
-        trg_zooms = np.linalg.norm(trg_affine_np[:3, :3], axis=0)
-        isosize = float(isotropic_size) if isotropic_size is not None else float(max(src_zooms.min(), trg_zooms.min()))
-
-        if verbose:
-            logger.info("Isotropic resampling: isosize=%.4f mm", isosize)
-
-        # FreeSurfer's Registration::makeIsotropic resamples to the common isotropic
-        # grid with SAMPLE_CUBIC_BSPLINE (not trilinear); match that here.
-        # padding_mode="border" keeps the spline's mirror-extrapolated value just past
-        # the source FOV (as FreeSurfer does) instead of zeroing it, which would delete
-        # a brain slab when the iso grid extends slightly beyond the moving image.
-        src_shape = _isotropic_shape(src.shape, src_affine_np, isosize)
-        trg_shape = _isotropic_shape(trg.shape, trg_affine_np, isosize)
-        if symmetric:
-            # As FreeSurfer's Registration::setSourceAndTarget: both grids get the
-            # larger size per axis. The halfway images are sampled on one shared
-            # lattice, so swapping source and target sees the same voxels and
-            # gives the inverse transform; with each image's own size the
-            # source's field of view decided which voxels counted.
-            src_shape = trg_shape = tuple(max(s, t) for s, t in zip(src_shape, trg_shape, strict=True))
-        src_iso, src_iso_aff, Rsrc = _resample_isotropic_padded(src, src_affine_np, isosize, src_shape)
-        trg_iso, trg_iso_aff, Rtrg = _resample_isotropic_padded(trg, trg_affine_np, isosize, trg_shape)
-        src_mask_iso = None
-        trg_mask_iso = None
-        if src_mask is not None:
-            src_mask_iso, _, _ = resample_isotropic_tensor(
-                (src_mask > 0).float(),
-                src_affine_np,
-                isosize,
-                out_shape=tuple(int(v) for v in src_iso.shape),
-                mode="nearest",
-            )
-            src_mask_iso = (src_mask_iso > 0.5).float()
-        if trg_mask is not None:
-            trg_mask_iso, _, _ = resample_isotropic_tensor(
-                (trg_mask > 0).float(),
-                trg_affine_np,
-                isosize,
-                out_shape=tuple(int(v) for v in trg_iso.shape),
-                mode="nearest",
-            )
-            trg_mask_iso = (trg_mask_iso > 0.5).float()
-
-        if verbose:
-            logger.info("  Src resampled: %s → %s", src.shape, src_iso.shape)
-            logger.info("  Trg resampled: %s → %s", trg.shape, trg_iso.shape)
-
-        if initial_transform is not None:
-            # FreeSurfer stores explicit init transforms in the original voxel grids.
-            # Move that source→target vox2vox transform into the resampled isotropic
-            # grids before optimization.
-            T_iso = (
-                torch.inverse(move_tensor(Rtrg, device=src.device, dtype=src.dtype))
-                @ move_tensor(initial_transform, device=src.device, dtype=src.dtype)
-                @ move_tensor(Rsrc, device=src.device, dtype=src.dtype)
-            )
-        else:
-            T_iso = move_tensor(
-                get_init_vox2vox(
-                    src_iso.float(),
-                    trg_iso.float(),
-                    saffine=src_iso_aff,
-                    taffine=trg_iso_aff,
-                    init_type=resolved_init_type,
-                ),
-                device=src.device,
-                dtype=src.dtype,
-            )
-            if verbose:
-                t = T_iso[:3, 3].tolist()
-                logger.info(
-                    "%s initialization (isotropic space): [%.6f, %.6f, %.6f]",
-                    resolved_init_type,
-                    t[0],
-                    t[1],
-                    t[2],
-                )
-
-        shared_limits = get_pyramid_limits(src_iso.shape, trg_iso.shape, minsize=min_voxels, maxsize=max_voxels)
-        pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src_iso, src_iso_aff, limits=shared_limits)
-        pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg_iso, trg_iso_aff, limits=shared_limits)
-        src_mask_levels = (
-            build_binary_mask_pyramid(src_mask_iso, [tuple(int(v) for v in level.shape) for level in pyramid_src])
-            if src_mask_iso is not None
-            else None
-        )
-        trg_mask_levels = (
-            build_binary_mask_pyramid(trg_mask_iso, [tuple(int(v) for v in level.shape) for level in pyramid_trg])
-            if trg_mask_iso is not None
-            else None
-        )
-        iso_affine = trg_iso_aff
-        src_reg_affine = torch.as_tensor(src_iso_aff, dtype=src.dtype, device=src.device)
-        trg_reg_affine = torch.as_tensor(trg_iso_aff, dtype=trg.dtype, device=trg.device)
+    if prepared.initial_v2v is not None:
+        T_iso = prepared.initial_v2v.to(device=src.device, dtype=src.dtype)
     else:
-        src_affine_for_pyramid = (
-            src_affine if src_affine is not None else torch.eye(4, dtype=src.dtype, device=src.device)
+        T_iso = move_tensor(
+            get_init_vox2vox(
+                src_p.float(),
+                trg_p.float(),
+                saffine=src_reg_affine.float(),
+                taffine=trg_reg_affine.float(),
+                init_type=resolved_init_type,
+            ),
+            device=src.device,
+            dtype=src.dtype,
         )
-        trg_affine_for_pyramid = (
-            trg_affine if trg_affine is not None else torch.eye(4, dtype=trg.dtype, device=trg.device)
-        )
-        shared_limits = get_pyramid_limits(src.shape, trg.shape, minsize=min_voxels, maxsize=max_voxels)
-        pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src, src_affine_for_pyramid, limits=shared_limits)
-        pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg, trg_affine_for_pyramid, limits=shared_limits)
-        src_mask_levels = (
-            build_binary_mask_pyramid(
-                (src_mask > 0).float(),
-                [tuple(int(v) for v in level.shape) for level in pyramid_src],
-            )
-            if src_mask is not None
-            else None
-        )
-        trg_mask_levels = (
-            build_binary_mask_pyramid(
-                (trg_mask > 0).float(),
-                [tuple(int(v) for v in level.shape) for level in pyramid_trg],
-            )
-            if trg_mask is not None
-            else None
-        )
-        if initial_transform is not None:
-            T_iso = move_tensor(initial_transform, device=src.device, dtype=src.dtype)
-        else:
-            T_iso = move_tensor(
-                get_init_vox2vox(
-                    src.float(),
-                    trg.float(),
-                    saffine=src_affine_for_pyramid,
-                    taffine=trg_affine_for_pyramid,
-                    init_type=resolved_init_type,
-                ),
-                device=src.device,
-                dtype=src.dtype,
-            )
-            if verbose:
-                t = T_iso[:3, 3].tolist()
-                logger.info("%s initialization: [%.6f, %.6f, %.6f]", resolved_init_type, t[0], t[1], t[2])
-        Rsrc = torch.eye(4, dtype=torch.float32)
-        Rtrg = torch.eye(4, dtype=torch.float32)
-        iso_affine = trg_affine.detach().cpu().numpy() if trg_affine is not None else None
-        src_reg_affine = src_affine_for_pyramid
-        trg_reg_affine = trg_affine_for_pyramid
+        if verbose:
+            t = T_iso[:3, 3].tolist()
+            logger.info("%s initialization: [%.6f, %.6f, %.6f]", resolved_init_type, t[0], t[1], t[2])
+
+    shared_limits = get_pyramid_limits(src_p.shape, trg_p.shape, minsize=min_voxels, maxsize=max_voxels)
+    pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src_p, src_reg_affine.float(), limits=shared_limits)
+    pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg_p, trg_reg_affine.float(), limits=shared_limits)
+    src_mask_levels = (
+        build_binary_mask_pyramid(prepared.src_mask, [tuple(int(v) for v in level.shape) for level in pyramid_src])
+        if prepared.src_mask is not None
+        else None
+    )
+    trg_mask_levels = (
+        build_binary_mask_pyramid(prepared.trg_mask, [tuple(int(v) for v in level.shape) for level in pyramid_trg])
+        if prepared.trg_mask is not None
+        else None
+    )
+    iso_affine = prepared.trg_affine.float()
 
     if not pyramid_src or not pyramid_trg:
         raise ValueError(
@@ -691,11 +467,7 @@ def register_irls_pyramid(
         trg_reg_affine,
     )
 
-    if isotropic:
-        T = Rtrg.to(device=T.device, dtype=T.dtype) @ T @ torch.inverse(Rsrc.to(device=T.device, dtype=T.dtype))
-    if reorder is not None:
-        # Back from the reordered source voxels to the caller's.
-        T = (T.double() @ torch.inverse(reorder.to(device=T.device))).to(dtype=T.dtype)
+    T = prepared.to_original_v2v(T)
 
     if outliers_name is not None:
         _save_outlier_map(all_info, outliers_name, verbose=verbose)
