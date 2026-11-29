@@ -410,7 +410,7 @@ the registration.</p>
 <dd><p>Optional output paths for mapped per-time-point images in template space, one per –mov image.</p>
 </dd>
 <dt><kbd>--ixforms</kbd></dt>
-<dd><p>Optional input LTAs, one per –mov image, for example poses to an atlas. The pre-alignment starts from them and keeps their pose, so the template lands in the space they define, on their shared destination grid (only its orientation if its voxel size differs from the inputs’). Add –noit to use them exactly as given, as in FreeSurfer, or –no-prealign to start the global loop from them directly.</p>
+<dd><p>Optional input LTAs, one per –mov image, for example poses to an atlas. The pre-alignment starts from them and keeps their pose, so the template lands in the space they define, on their shared destination grid (if its voxel size differs from the inputs’, only its orientation, with the inputs’ voxel size and dimensions). Add –noit to use them exactly as given, as in FreeSurfer, or –no-prealign to start the global loop from them directly.</p>
 </dd>
 <dt><kbd>--template-geom</kbd></dt>
 <dd><p>Image or JSON with a geometry block supplying the output template grid, replacing the one multireg would otherwise derive or take from –ixforms or –fixtp. Only the header is read, and only the grid is chosen: where the time points land is still set by the registration. With –ixforms their destination geometry is then ignored and need not be present.</p>
@@ -446,7 +446,7 @@ the registration.</p>
 <p>Default: <code class="docutils literal notranslate"><span class="pre">False</span></code></p>
 </dd>
 <dt><kbd>--no-prealign</kbd></dt>
-<dd><p>Skip the pre-alignment and register only in the global loop, starting from –ixforms or from the image headers. Avoids choosing a target time point. Needs 3 or more time points, since with 2 the pre-alignment is the registration; use –map-only there.</p>
+<dd><p>Skip the pre-alignment and register only in the global loop, starting from –ixforms or as –init-* says (by default with the intensity centroids aligned). Avoids choosing a target time point. Needs 3 or more time points, since with 2 the pre-alignment is the registration; use –map-only there.</p>
 </dd>
 <dt><kbd>--allow-diff-vox-size</kbd></dt>
 <dd><p>Accept inputs with different voxel sizes, with a warning. By default they are rejected: the template takes the coarsest size, so finer time points are downsampled.</p>
@@ -468,13 +468,13 @@ the registration.</p>
 <dd><p>Disable symmetric halfway-space pairwise registration.</p>
 </dd>
 <dt><kbd>--init-header</kbd></dt>
-<dd><p>Start each pre-alignment registration from the headers (not with –ixforms).</p>
+<dd><p>Start from the headers (not with –ixforms).</p>
 </dd>
 <dt><kbd>--init-centroid</kbd></dt>
-<dd><p>Start each pre-alignment registration by aligning intensity centroids in RAS (default).</p>
+<dd><p>Start by aligning intensity centroids in RAS (default; not with –ixforms).</p>
 </dd>
 <dt><kbd>--init-center</kbd></dt>
-<dd><p>Start each pre-alignment registration by aligning geometric image centers in RAS.</p>
+<dd><p>Start by aligning geometric image centers in RAS (not with –ixforms).</p>
 </dd>
 <dt><kbd>--device</kbd></dt>
 <dd><p>Torch device string, e.g. ‘cpu’, ‘cuda’, ‘mps’, or ‘gpu’.</p>

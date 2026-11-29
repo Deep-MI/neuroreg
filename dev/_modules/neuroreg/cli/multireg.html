@@ -301,9 +301,10 @@
         <span class="n">help</span><span class="o">=</span><span class="p">(</span>
             <span class="s2">"Optional input LTAs, one per --mov image, for example poses to an atlas. The "</span>
             <span class="s2">"pre-alignment starts from them and keeps their pose, so the template lands in the "</span>
-            <span class="s2">"space they define, on their shared destination grid (only its orientation if its "</span>
-            <span class="s2">"voxel size differs from the inputs'). Add --noit to use them exactly as given, as in "</span>
-            <span class="s2">"FreeSurfer, or --no-prealign to start the global loop from them directly."</span>
+            <span class="s2">"space they define, on their shared destination grid (if its voxel size differs from "</span>
+            <span class="s2">"the inputs', only its orientation, with the inputs' voxel size and dimensions). Add "</span>
+            <span class="s2">"--noit to use them exactly as given, as in FreeSurfer, or --no-prealign to start the "</span>
+            <span class="s2">"global loop from them directly."</span>
         <span class="p">),</span>
     <span class="p">)</span>
     <span class="n">p</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
@@ -393,7 +394,8 @@
         <span class="n">default</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
         <span class="n">help</span><span class="o">=</span><span class="p">(</span>
             <span class="s2">"Skip the pre-alignment and register only in the global loop, starting from --ixforms "</span>
-            <span class="s2">"or from the image headers. Avoids choosing a target time point. Needs 3 or more time "</span>
+            <span class="s2">"or as --init-* says (by default with the intensity centroids aligned). Avoids "</span>
+            <span class="s2">"choosing a target time point. Needs 3 or more time "</span>
             <span class="s2">"points, since with 2 the pre-alignment is the registration; use --map-only there."</span>
         <span class="p">),</span>
     <span class="p">)</span>
@@ -439,21 +441,21 @@
         <span class="n">dest</span><span class="o">=</span><span class="s2">"init_type"</span><span class="p">,</span>
         <span class="n">action</span><span class="o">=</span><span class="s2">"store_const"</span><span class="p">,</span>
         <span class="n">const</span><span class="o">=</span><span class="s2">"header"</span><span class="p">,</span>
-        <span class="n">help</span><span class="o">=</span><span class="s2">"Start each pre-alignment registration from the headers (not with --ixforms)."</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Start from the headers (not with --ixforms)."</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">init_group</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
         <span class="s2">"--init-centroid"</span><span class="p">,</span>
         <span class="n">dest</span><span class="o">=</span><span class="s2">"init_type"</span><span class="p">,</span>
         <span class="n">action</span><span class="o">=</span><span class="s2">"store_const"</span><span class="p">,</span>
         <span class="n">const</span><span class="o">=</span><span class="s2">"centroid"</span><span class="p">,</span>
-        <span class="n">help</span><span class="o">=</span><span class="s2">"Start each pre-alignment registration by aligning intensity centroids in RAS (default)."</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Start by aligning intensity centroids in RAS (default; not with --ixforms)."</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">init_group</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
         <span class="s2">"--init-center"</span><span class="p">,</span>
         <span class="n">dest</span><span class="o">=</span><span class="s2">"init_type"</span><span class="p">,</span>
         <span class="n">action</span><span class="o">=</span><span class="s2">"store_const"</span><span class="p">,</span>
         <span class="n">const</span><span class="o">=</span><span class="s2">"image_center"</span><span class="p">,</span>
-        <span class="n">help</span><span class="o">=</span><span class="s2">"Start each pre-alignment registration by aligning geometric image centers in RAS."</span><span class="p">,</span>
+        <span class="n">help</span><span class="o">=</span><span class="s2">"Start by aligning geometric image centers in RAS (not with --ixforms)."</span><span class="p">,</span>
     <span class="p">)</span>
     <span class="n">p</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
         <span class="s2">"--device"</span><span class="p">,</span>
@@ -550,11 +552,9 @@
     <span class="n">skips_prealign</span> <span class="o">=</span> <span class="n">maps_only</span> <span class="ow">or</span> <span class="n">ns</span><span class="o">.</span><span class="n">prealign</span> <span class="ow">is</span> <span class="kc">False</span>
     <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">inittp</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">skips_prealign</span><span class="p">:</span>
         <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s2">"--inittp chooses the pre-alignment target, and the pre-alignment is skipped here."</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">init_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span><span class="n">ns</span><span class="o">.</span><span class="n">ixforms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">skips_prealign</span><span class="p">):</span>
-        <span class="c1"># The global loop always starts from the current transforms, so --init-*</span>
-        <span class="c1"># only ever chooses how a pre-alignment registration starts.</span>
-        <span class="n">source</span> <span class="o">=</span> <span class="s2">"--ixforms gives the starting poses"</span> <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">ixforms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"there is no pre-alignment"</span>
-        <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"--init-* chooses how each pre-alignment registration starts, and </span><span class="si">{</span><span class="n">source</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">init_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="p">(</span><span class="n">ns</span><span class="o">.</span><span class="n">ixforms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">maps_only</span> <span class="ow">or</span> <span class="p">(</span><span class="n">skips_prealign</span> <span class="ow">and</span> <span class="n">no_global_loop</span><span class="p">)):</span>
+        <span class="n">source</span> <span class="o">=</span> <span class="s2">"--ixforms gives the starting poses"</span> <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">ixforms</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"nothing is registered"</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="sa">f</span><span class="s2">"--init-* chooses how the time points start, and </span><span class="si">{</span><span class="n">source</span><span class="si">}</span><span class="s2">."</span><span class="p">)</span>
     <span class="n">level</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">DEBUG</span> <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">debug</span> <span class="k">else</span> <span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span> <span class="k">if</span> <span class="n">ns</span><span class="o">.</span><span class="n">verbose</span> <span class="k">else</span> <span class="n">logging</span><span class="o">.</span><span class="n">WARNING</span><span class="p">)</span>
     <span class="n">logging</span><span class="o">.</span><span class="n">basicConfig</span><span class="p">(</span><span class="n">level</span><span class="o">=</span><span class="n">level</span><span class="p">,</span> <span class="nb">format</span><span class="o">=</span><span class="s2">"</span><span class="si">%(levelname)s</span><span class="s2"> </span><span class="si">%(name)s</span><span class="s2">: </span><span class="si">%(message)s</span><span class="s2">"</span><span class="p">)</span>
     <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"neuroreg.cli.multireg"</span><span class="p">)</span>

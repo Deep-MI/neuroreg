@@ -416,9 +416,13 @@ it. With <code class="docutils literal notranslate"><span class="pre">template_g
 instead. Needs the pre-alignment. Mutually exclusive with
 <code class="docutils literal notranslate"><span class="pre">use_cras_center</span></code>, since no geometry is then derived.</p>
 </dd>
-<dt><strong>init_type</strong><span class="classifier">InitType or None, optional</span></dt><dd><p>How each pre-alignment registration starts (default <code class="docutils literal notranslate"><span class="pre">&quot;centroid&quot;</span></code>).
-Only applies without <code class="docutils literal notranslate"><span class="pre">init_ltas</span></code> and with the pre-alignment: the
-global loop always starts from the current transforms.</p>
+<dt><strong>init_type</strong><span class="classifier">InitType or None, optional</span></dt><dd><p>How the time points start without <code class="docutils literal notranslate"><span class="pre">init_ltas</span></code> (default
+<code class="docutils literal notranslate"><span class="pre">&quot;centroid&quot;</span></code>): each pre-alignment registration, or without the
+pre-alignment each time point’s first global loop pass, which then
+starts from moving its intensity centroid (<code class="docutils literal notranslate"><span class="pre">&quot;centroid&quot;</span></code>) or image
+center (<code class="docutils literal notranslate"><span class="pre">&quot;image_center&quot;</span></code>) onto the mean of all of them, or from the
+headers (<code class="docutils literal notranslate"><span class="pre">&quot;header&quot;</span></code>). Not allowed with <code class="docutils literal notranslate"><span class="pre">init_ltas</span></code>, which give the
+starting poses, nor when only mapping.</p>
 </dd>
 <dt><strong>nmax</strong><span class="classifier">int, default=5</span></dt><dd><p>Maximum number of outer IRLS iterations per pairwise registration.</p>
 </dd>
@@ -444,7 +448,7 @@ transform change.</p>
 <dt><strong>prealign</strong><span class="classifier">bool or None, optional</span></dt><dd><p>Whether to run the pre-alignment. <code class="docutils literal notranslate"><span class="pre">None</span></code> runs it, except with
 <code class="docutils literal notranslate"><span class="pre">init_ltas</span></code> and <code class="docutils literal notranslate"><span class="pre">template_iterations=0</span></code>, which use the transforms as
 given. Skipping it registers only in the global loop, starting from
-<code class="docutils literal notranslate"><span class="pre">init_ltas</span></code> or from the image headers, which avoids choosing a target
+<code class="docutils literal notranslate"><span class="pre">init_ltas</span></code> or as <code class="docutils literal notranslate"><span class="pre">init_type</span></code> says, which avoids choosing a target
 time point. Two time points have no global loop, so they can skip it
 only to map without registering (<code class="docutils literal notranslate"><span class="pre">template_iterations=0</span></code>).</p>
 </dd>
