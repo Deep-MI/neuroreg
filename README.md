@@ -915,8 +915,7 @@ lta convert INPUT OUTPUT [--in-format {lta,xfm,fsl,regdat,itk,antsmat,afni,nifty
 
 - `--src` and `--dst` fill the LTA's `src` and `dst` volume info blocks. They take
   an image or a JSON with a `geometry` block, since only the header is read.
-  `--trg`, the name FreeSurfer's `lta_convert` uses, is accepted for `--dst`. The
-  former names `--src-img` and `--dst-img` still work but are deprecated.
+  `--trg`, the name FreeSurfer's `lta_convert` uses, is accepted for `--dst`.
 - Reading `register.dat` requires both `--src` and `--dst`, because the
   stored matrix is defined in tkregister coordinates rather than scanner RAS.
 - Reading FSL `.mat` / `.fslmat` also requires both `--src` and `--dst`,
