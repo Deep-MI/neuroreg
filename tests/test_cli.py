@@ -277,7 +277,7 @@ class TestRobregCli:
             ]
         )
 
-        assert captured["init_lta"] == str(init_lta)
+        assert captured["init_transform"] == str(init_lta)
         assert "init_type" not in captured
         assert out_path.exists()
 

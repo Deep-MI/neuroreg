@@ -160,8 +160,6 @@ def _resolve_initial_transform(
     trg_affine: Tensor,
     dtype: torch.dtype,
     init_transform: InitTransformLike | None = None,
-    init_lta: str | None = None,
-    initial_r2r: Tensor | np.ndarray | None = None,
 ) -> Tensor | None:
     """Resolve explicit transform initialization into voxel coordinates.
 
@@ -177,10 +175,6 @@ def _resolve_initial_transform(
         Unified explicit transform specification. This may be an LTA filename,
         an in-memory :class:`LTA`, or a 4 x 4 RAS-to-RAS matrix stored as a
         NumPy array or torch tensor.
-    init_lta : str, optional
-        Backward-compatible alias for file-based initialization.
-    initial_r2r : Tensor or ndarray, optional
-        Backward-compatible alias for in-memory RAS-to-RAS initialization.
 
     Returns
     -------
@@ -190,24 +184,12 @@ def _resolve_initial_transform(
 
     Raises
     ------
-    ValueError
-        If more than one explicit initialization input is provided.
     TypeError
         If the provided transform specification is unsupported.
     """
-    provided = [
-        ("init_transform", init_transform),
-        ("init_lta", init_lta),
-        ("initial_r2r", initial_r2r),
-    ]
-    non_null = [(name, value) for name, value in provided if value is not None]
-    if len(non_null) > 1:
-        names = ", ".join(name for name, _ in non_null)
-        raise ValueError(f"Specify at most one explicit initialization transform, got: {names}.")
-    if not non_null:
+    if init_transform is None:
         return None
-
-    _, spec = non_null[0]
+    spec = init_transform
     if isinstance(spec, (str, Path)):
         logger.info("Loading init transform from LTA: %s", spec)
         init_r2r = LTA.read(spec).r2r()
@@ -486,8 +468,6 @@ def robreg(
     return_v2v: bool = False,
     init_type: InitType = "centroid",
     init_transform: InitTransformLike | None = None,
-    init_lta: str | None = None,
-    initial_r2r: Tensor | np.ndarray | None = None,
     dof: int = 6,
     nmax: int = 5,
     sat: float = 6.0,
@@ -528,12 +508,6 @@ def robreg(
         Unified explicit initialization transform. This may be an LTA filename,
         an in-memory :class:`LTA`, or a 4 x 4 RAS-to-RAS matrix stored as a
         NumPy array or torch tensor. When provided, it overrides ``init_type``.
-    init_lta : str, optional
-        Backward-compatible alias for file-based initialization. Prefer
-        ``init_transform``.
-    initial_r2r : Tensor or ndarray, optional
-        Backward-compatible alias for in-memory RAS-to-RAS initialization.
-        Prefer ``init_transform``.
     dof : int, default=6
         Degrees of freedom. The public IRLS path currently supports rigid
         registration only, so this must remain ``6``.
@@ -590,8 +564,6 @@ def robreg(
         trg_affine=trg_aff,
         dtype=src_data.dtype,
         init_transform=init_transform,
-        init_lta=init_lta,
-        initial_r2r=initial_r2r,
     )
 
     run_device = _resolve_robreg_device(device)

@@ -198,7 +198,7 @@ class TestPublicRobregWrapper:
         )
         trg = nib.Nifti1Image(src.get_fdata().astype(np.float32), trg_affine)
 
-        mr2r = robreg(src, trg, return_v2v=False, init_type="header", init_lta="init.lta", dof=6, nmax=1)
+        mr2r = robreg(src, trg, return_v2v=False, init_type="header", init_transform="init.lta", dof=6, nmax=1)
 
         expected_v2v = torch.from_numpy(
             convert_transform_type(
@@ -249,20 +249,6 @@ class TestPublicRobregWrapper:
         assert torch.allclose(cast(torch.Tensor, captured["initial_transform"]), expected_v2v)
         assert captured["init_type"] == "header"
         assert mr2r.shape == (4, 4)
-
-    def test_robreg_rejects_multiple_explicit_init_transforms(self):
-        img = _make_img()
-        with pytest.raises(ValueError, match="at most one explicit initialization transform"):
-            robreg(
-                img,
-                img,
-                return_v2v=False,
-                init_type="header",
-                init_transform=np.eye(4, dtype=np.float64),
-                init_lta="init.lta",
-                dof=6,
-                nmax=1,
-            )
 
     def test_robreg_squeezes_singleton_4d_inputs(self, monkeypatch: pytest.MonkeyPatch):
         captured: dict[str, object] = {}

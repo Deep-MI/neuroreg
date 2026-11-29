@@ -38,18 +38,6 @@ def _geometry_argument(source: str | None, *, flag: str):
     return load_geometry_source(source, label=flag) if is_geometry_json(source) else source
 
 
-class _DeprecatedAlias(argparse.Action):
-    """Store an option's value like its replacement, warning that the old name is going away."""
-
-    def __init__(self, *args, replacement: str, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        self.replacement = replacement
-
-    def __call__(self, parser, namespace, values, option_string=None) -> None:
-        print(f"WARNING: {option_string} is deprecated; use {self.replacement}.", file=sys.stderr)
-        setattr(namespace, self.dest, values)
-
-
 def _positive_float(value: str) -> float:
     """Argparse type that accepts only strictly positive floats."""
     try:
@@ -298,14 +286,6 @@ def _build_parser() -> argparse.ArgumentParser:
             "Destination (reference) geometry, written to the LTA's dst block. An image or a JSON "
             "with a geometry block; only the header is read. --trg is accepted as in lta_convert."
         ),
-    )
-    # The former names, which suggested an image is required. Kept working but
-    # out of --help.
-    conv_p.add_argument(
-        "--src-img", dest="src_geom", action=_DeprecatedAlias, replacement="--src", help=argparse.SUPPRESS
-    )
-    conv_p.add_argument(
-        "--dst-img", dest="dst_geom", action=_DeprecatedAlias, replacement="--dst", help=argparse.SUPPRESS
     )
     conv_p.add_argument(
         "--out-type",
