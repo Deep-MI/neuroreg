@@ -17,6 +17,7 @@ from ..transforms.matrices import matrix_sqrt_schur
 from .device import resolve_torch_device
 from .init import InitType, get_init_vox2vox, resolve_init_type
 from .optimize import training_loop
+from .prepare import prepare_pair
 from .reg_model import RegModel
 
 logger = logging.getLogger(__name__)
@@ -289,93 +290,57 @@ def register_gd_pyramid(
     if init_lta is not None:
         logger.info("Loading init transform from LTA: %s", init_lta)
         init_r2r_explicit = torch.from_numpy(np.asarray(LTA.read(init_lta).r2r(), dtype=np.float64)).double()
-    src_iso_aff = None
-    trg_iso_aff = None
-    Rsrc = torch.eye(4, dtype=torch.float32)
-    Rtrg = torch.eye(4, dtype=torch.float32)
     src_mask_data = None
     trg_mask_data = None
-    src_mask_affine = src_affine_t.float()
-    trg_mask_affine = trg_affine_t.float()
+    src_mask_affine = None
+    trg_mask_affine = None
     if src_mask is not None:
         if isinstance(src_mask, torch.Tensor):
             src_mask_data = (src_mask > 0).float()
         else:
             src_mask_data = torch.from_numpy(coerce_image_data_3d(src_mask.get_fdata(), name="moving mask") > 0).float()
-            src_mask_affine = torch.from_numpy(np.asarray(src_mask.affine, dtype=np.float32)).float()
+            src_mask_affine = np.asarray(src_mask.affine, dtype=np.float64)
     if trg_mask is not None:
         if isinstance(trg_mask, torch.Tensor):
             trg_mask_data = (trg_mask > 0).float()
         else:
-            trg_mask_array = coerce_image_data_3d(
-                trg_mask.get_fdata(),
-                name="reference mask",
-            ) > 0
+            trg_mask_array = coerce_image_data_3d(trg_mask.get_fdata(), name="reference mask") > 0
             trg_mask_data = torch.from_numpy(trg_mask_array).float()
-            trg_mask_affine = torch.from_numpy(np.asarray(trg_mask.affine, dtype=np.float32)).float()
+            trg_mask_affine = np.asarray(trg_mask.affine, dtype=np.float64)
 
-    if isotropic:
-        from ..image.map import resample_isotropic, resample_isotropic_tensor
-
-        src_zooms = np.linalg.norm(src.affine[:3, :3], axis=0)
-        trg_zooms = np.linalg.norm(trg.affine[:3, :3], axis=0)
-        isosize = float(max(src_zooms.min(), trg_zooms.min()))
-        logger.info("%s registration: isosize=%.4f mm", "Symmetric" if symmetric else "Directed", isosize)
-
-        if symmetric:
-
-            def _find_out_shape(img: nib.Nifti1Image, iso: float) -> tuple[int, int, int]:
-                zooms = np.linalg.norm(img.affine[:3, :3], axis=0)
-                shape = np.array(img.shape[:3])
-                return (
-                    int(max(1, int(np.ceil(shape[0] * zooms[0] / iso)))),
-                    int(max(1, int(np.ceil(shape[1] * zooms[1] / iso)))),
-                    int(max(1, int(np.ceil(shape[2] * zooms[2] / iso)))),
-                )
-
-            s_dim = _find_out_shape(src, isosize)
-            t_dim = _find_out_shape(trg, isosize)
-            mid_dim = (
-                int(max(s_dim[0], t_dim[0])),
-                int(max(s_dim[1], t_dim[1])),
-                int(max(s_dim[2], t_dim[2])),
-            )
-            logger.info("Isotropic grid: src_dim=%s  trg_dim=%s  mid_dim=%s", s_dim, t_dim, mid_dim)
-            # FreeSurfer's Registration::makeIsotropic resamples to the common
-            # isotropic grid with SAMPLE_CUBIC_BSPLINE (not trilinear); match that here.
-            sdata, src_iso_aff, Rsrc = resample_isotropic(src, isosize, out_shape=mid_dim, mode="cubic")
-            tdata, trg_iso_aff, Rtrg = resample_isotropic(trg, isosize, out_shape=mid_dim, mode="cubic")
-        else:
-            sdata, src_iso_aff, Rsrc = resample_isotropic(src, isosize, mode="cubic")
-            tdata, trg_iso_aff, Rtrg = resample_isotropic(trg, isosize, mode="cubic")
-            logger.info("  Src resampled: %s -> %s", src.shape[:3], sdata.shape)
-            logger.info("  Trg resampled: %s -> %s", trg.shape[:3], tdata.shape)
-
-        src_affine_for_pyramid = src_iso_aff
-        trg_affine_for_pyramid = trg_iso_aff
-        if src_mask_data is not None:
-            src_mask_data, _, _ = resample_isotropic_tensor(
-                src_mask_data,
-                src_mask_affine.detach().cpu().numpy(),
-                isosize,
-                out_shape=tuple(int(v) for v in sdata.shape),
-                mode="nearest",
-            )
-            src_mask_data = (src_mask_data > 0.5).float()
-        if trg_mask_data is not None:
-            trg_mask_data, _, _ = resample_isotropic_tensor(
-                trg_mask_data,
-                trg_mask_affine.detach().cpu().numpy(),
-                isosize,
-                out_shape=tuple(int(v) for v in tdata.shape),
-                mode="nearest",
-            )
-            trg_mask_data = (trg_mask_data > 0.5).float()
-    else:
-        sdata = torch.from_numpy(coerce_image_data_3d(src.get_fdata(), name="moving image")).float()
-        tdata = torch.from_numpy(coerce_image_data_3d(trg.get_fdata(), name="reference image")).float()
-        src_affine_for_pyramid = src_affine_t.float()
-        trg_affine_for_pyramid = trg_affine_t.float()
+    # Axis reordering, the shared isotropic lattice in symmetric mode and zero
+    # outside each field of view, shared with the IRLS pyramid. Without the
+    # reordering an LIA source and a RAS target give a voxel transform with a
+    # negative determinant, whose symmetric halfway square root diverges.
+    prepared = prepare_pair(
+        torch.from_numpy(coerce_image_data_3d(src.get_fdata(), name="moving image")).float(),
+        torch.from_numpy(coerce_image_data_3d(trg.get_fdata(), name="reference image")).float(),
+        src_affine_t,
+        trg_affine_t,
+        src_mask=src_mask_data,
+        trg_mask=trg_mask_data,
+        src_mask_affine=src_mask_affine,
+        trg_mask_affine=trg_mask_affine,
+        initial_v2v=(
+            torch.inverse(trg_affine_t) @ init_r2r_explicit @ src_affine_t if init_r2r_explicit is not None else None
+        ),
+        isotropic=isotropic,
+        symmetric=symmetric,
+    )
+    if prepared.isosize is not None:
+        logger.info(
+            "%s registration: isosize=%.4f mm, grids %s and %s",
+            "Symmetric" if symmetric else "Directed",
+            prepared.isosize,
+            tuple(prepared.src.shape),
+            tuple(prepared.trg.shape),
+        )
+    sdata = prepared.src.float()
+    tdata = prepared.trg.float()
+    src_affine_for_pyramid = prepared.src_affine.float()
+    trg_affine_for_pyramid = prepared.trg_affine.float()
+    src_mask_data = prepared.src_mask
+    trg_mask_data = prepared.trg_mask
 
     shared_limits = get_pyramid_limits(sdata.shape, tdata.shape, minsize=min_voxels, maxsize=max_voxels)
     simgs, saffines = build_gaussian_pyramid(sdata, src_affine_for_pyramid, limits=shared_limits)
@@ -646,12 +611,8 @@ def register_gd_pyramid(
                     losses=list(losses),
                 )
 
-    if isotropic and src_iso_aff is not None and trg_iso_aff is not None:
-        Mv2v_iso = torch.inverse(trg_iso_aff.double()) @ Mr2r @ src_iso_aff.double()
-        Mv2v_orig = Rtrg.double() @ Mv2v_iso @ torch.inverse(Rsrc.double())
-        Mr2r = trg_affine_t @ Mv2v_orig @ torch.inverse(src_affine_t)
-    else:
-        Mv2v_orig = torch.inverse(trg_affine_t) @ Mr2r @ src_affine_t
+    # Mr2r is a RAS transform, so it needs no conversion back from the prepared grids.
+    Mv2v_orig = torch.inverse(trg_affine_t) @ Mr2r @ src_affine_t
 
     if lta_name is not None:
         logger.info("Writing final LTA file: %s", lta_name)

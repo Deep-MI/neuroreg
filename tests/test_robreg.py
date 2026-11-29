@@ -370,3 +370,55 @@ def test_register_irls_pyramid_regrids_between_level_affines(monkeypatch: pytest
     legacy_coarsest[:3, 3] = legacy_coarsest[:3, 3] / legacy_scale
     assert not torch.allclose(captured_initials[0], legacy_coarsest, atol=1e-4, rtol=1e-4)
     assert torch.allclose(result, initial_transform, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.parametrize("target_axcodes", [("R", "A", "S"), ("P", "S", "R")])
+def test_robreg_registers_images_of_opposite_handedness(target_axcodes):
+    # The same anatomy stored LIA and as RAS (or PSR): the truth is identity.
+    # Without FreeSurfer's source axis reordering the voxel transform between
+    # them has determinant -1, which the rigid IRLS cannot represent.
+    from scipy.ndimage import gaussian_filter
+
+    rng = np.random.default_rng(3)
+    data = gaussian_filter(rng.random((32, 32, 32)).astype(np.float32), 2.0)
+    data[data < np.percentile(data, 40)] = 0.0
+    lia = np.array([[-2.0, 0, 0, 30], [0, 0, 2.0, -34], [0, -2.0, 0, 28], [0, 0, 0, 1]])
+    src = nib.Nifti1Image(data, lia)
+    ornt = nib.orientations.ornt_transform(
+        nib.orientations.io_orientation(lia), nib.orientations.axcodes2ornt(target_axcodes)
+    )
+    trg = src.as_reoriented(ornt)
+
+    r2r = np.asarray(robreg(src, trg, nmax=3).detach().cpu().numpy(), dtype=np.float64)
+
+    assert r2r[:3, :3] == pytest.approx(np.eye(3), abs=1e-3)
+    assert r2r[:3, 3] == pytest.approx(np.zeros(3), abs=0.05)
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_symmetric_registration_samples_both_images_on_one_lattice(monkeypatch: pytest.MonkeyPatch, symmetric):
+    # As FreeSurfer: in symmetric mode both isotropic images get the larger size
+    # per axis, so swapping source and target sees the same voxels. On their own
+    # lattices the source's field of view decided which voxels counted, and a
+    # Skyra/7T pair registered 1.4 mm differently in the two directions.
+    shapes: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+
+    def fake_register_irls(src, trg, *, initial_transform=None, **_):
+        shapes.append((tuple(src.shape), tuple(trg.shape)))
+        return initial_transform.clone(), {"weights": None, "valid_mask": None, "image_shape": tuple(trg.shape)}
+
+    monkeypatch.setattr("neuroreg.imreg.robreg.register_irls", fake_register_irls)
+    src = torch.rand((40, 30, 36))
+    trg = torch.rand((24, 44, 30))
+    affine = torch.eye(4)
+
+    register_irls_pyramid(
+        src, trg, src_affine=affine, trg_affine=affine, init_type="header", symmetric=symmetric, nmax=1
+    )
+
+    assert shapes
+    if symmetric:
+        assert all(s == t for s, t in shapes)
+        assert shapes[-1][0] == (40, 44, 36)
+    else:
+        assert shapes[-1] == ((40, 30, 36), (24, 44, 30))

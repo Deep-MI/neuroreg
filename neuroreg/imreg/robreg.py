@@ -13,12 +13,13 @@ import torch
 from torch import Tensor
 
 from ..image import build_gaussian_pyramid, get_pyramid_limits, load_image, save_image
-from ..image.map import coerce_image_data_3d, resample_isotropic_tensor
+from ..image.map import coerce_image_data_3d
 from ..image.masking import as_mask_tensor_and_affine, build_binary_mask_pyramid
 from ..transforms import LINEAR_RAS_TO_RAS, LINEAR_VOX_TO_VOX, LTA, convert_transform_type
 from .device import resolve_torch_device
 from .init import InitType, get_init_vox2vox, resolve_init_type
 from .irls import move_tensor, register_irls
+from .prepare import prepare_pair
 
 ImageLike = str | Path | Any | Tensor
 InitTransformLike = str | Path | LTA | Tensor | np.ndarray
@@ -346,150 +347,64 @@ def register_irls_pyramid(
 
     resolved_init_type = resolve_init_type(init_type=init_type, default_init_type="centroid")
 
-    if isotropic:
-        if src_affine is None or trg_affine is None:
-            raise ValueError("src_affine and trg_affine required when isotropic=True")
+    if isotropic and (src_affine is None or trg_affine is None):
+        raise ValueError("src_affine and trg_affine required when isotropic=True")
+    identity = torch.eye(4, dtype=torch.float64)
+    # Axis reordering, the shared isotropic lattice in symmetric mode and zero
+    # outside each field of view, shared with the gradient-descent pyramid.
+    prepared = prepare_pair(
+        src,
+        trg,
+        src_affine if src_affine is not None else identity,
+        trg_affine if trg_affine is not None else identity,
+        src_mask=src_mask,
+        trg_mask=trg_mask,
+        initial_v2v=initial_transform,
+        isotropic=isotropic,
+        isotropic_size=isotropic_size,
+        symmetric=symmetric,
+    )
+    if verbose and prepared.isosize is not None:
+        logger.info("Isotropic resampling: isosize=%.4f mm", prepared.isosize)
+        logger.info("  Src resampled: %s → %s", src.shape, prepared.src.shape)
+        logger.info("  Trg resampled: %s → %s", trg.shape, prepared.trg.shape)
+    src_p = prepared.src.to(device=src.device)
+    trg_p = prepared.trg.to(device=trg.device)
+    src_reg_affine = prepared.src_affine.to(device=src.device, dtype=src.dtype)
+    trg_reg_affine = prepared.trg_affine.to(device=trg.device, dtype=trg.dtype)
 
-        src_affine_np = src_affine.detach().cpu().numpy()
-        trg_affine_np = trg_affine.detach().cpu().numpy()
-        src_zooms = np.linalg.norm(src_affine_np[:3, :3], axis=0)
-        trg_zooms = np.linalg.norm(trg_affine_np[:3, :3], axis=0)
-        isosize = float(isotropic_size) if isotropic_size is not None else float(max(src_zooms.min(), trg_zooms.min()))
-
-        if verbose:
-            logger.info("Isotropic resampling: isosize=%.4f mm", isosize)
-
-        # FreeSurfer's Registration::makeIsotropic resamples to the common isotropic
-        # grid with SAMPLE_CUBIC_BSPLINE (not trilinear); match that here.
-        # padding_mode="border" keeps the spline's mirror-extrapolated value just past
-        # the source FOV (as FreeSurfer does) instead of zeroing it, which would delete
-        # a brain slab when the iso grid extends slightly beyond the moving image.
-        src_iso, src_iso_aff, Rsrc = resample_isotropic_tensor(
-            src, src_affine_np, isosize, mode="cubic", padding_mode="border"
-        )
-        trg_iso, trg_iso_aff, Rtrg = resample_isotropic_tensor(
-            trg, trg_affine_np, isosize, mode="cubic", padding_mode="border"
-        )
-        src_mask_iso = None
-        trg_mask_iso = None
-        if src_mask is not None:
-            src_mask_iso, _, _ = resample_isotropic_tensor(
-                (src_mask > 0).float(),
-                src_affine_np,
-                isosize,
-                out_shape=tuple(int(v) for v in src_iso.shape),
-                mode="nearest",
-            )
-            src_mask_iso = (src_mask_iso > 0.5).float()
-        if trg_mask is not None:
-            trg_mask_iso, _, _ = resample_isotropic_tensor(
-                (trg_mask > 0).float(),
-                trg_affine_np,
-                isosize,
-                out_shape=tuple(int(v) for v in trg_iso.shape),
-                mode="nearest",
-            )
-            trg_mask_iso = (trg_mask_iso > 0.5).float()
-
-        if verbose:
-            logger.info("  Src resampled: %s → %s", src.shape, src_iso.shape)
-            logger.info("  Trg resampled: %s → %s", trg.shape, trg_iso.shape)
-
-        if initial_transform is not None:
-            # FreeSurfer stores explicit init transforms in the original voxel grids.
-            # Move that source→target vox2vox transform into the resampled isotropic
-            # grids before optimization.
-            T_iso = (
-                torch.inverse(move_tensor(Rtrg, device=src.device, dtype=src.dtype))
-                @ move_tensor(initial_transform, device=src.device, dtype=src.dtype)
-                @ move_tensor(Rsrc, device=src.device, dtype=src.dtype)
-            )
-        else:
-            T_iso = move_tensor(
-                get_init_vox2vox(
-                    src_iso.float(),
-                    trg_iso.float(),
-                    saffine=src_iso_aff,
-                    taffine=trg_iso_aff,
-                    init_type=resolved_init_type,
-                ),
-                device=src.device,
-                dtype=src.dtype,
-            )
-            if verbose:
-                t = T_iso[:3, 3].tolist()
-                logger.info(
-                    "%s initialization (isotropic space): [%.6f, %.6f, %.6f]",
-                    resolved_init_type,
-                    t[0],
-                    t[1],
-                    t[2],
-                )
-
-        shared_limits = get_pyramid_limits(src_iso.shape, trg_iso.shape, minsize=min_voxels, maxsize=max_voxels)
-        pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src_iso, src_iso_aff, limits=shared_limits)
-        pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg_iso, trg_iso_aff, limits=shared_limits)
-        src_mask_levels = (
-            build_binary_mask_pyramid(src_mask_iso, [tuple(int(v) for v in level.shape) for level in pyramid_src])
-            if src_mask_iso is not None
-            else None
-        )
-        trg_mask_levels = (
-            build_binary_mask_pyramid(trg_mask_iso, [tuple(int(v) for v in level.shape) for level in pyramid_trg])
-            if trg_mask_iso is not None
-            else None
-        )
-        iso_affine = trg_iso_aff
-        src_reg_affine = torch.as_tensor(src_iso_aff, dtype=src.dtype, device=src.device)
-        trg_reg_affine = torch.as_tensor(trg_iso_aff, dtype=trg.dtype, device=trg.device)
+    if prepared.initial_v2v is not None:
+        T_iso = prepared.initial_v2v.to(device=src.device, dtype=src.dtype)
     else:
-        src_affine_for_pyramid = (
-            src_affine if src_affine is not None else torch.eye(4, dtype=src.dtype, device=src.device)
+        T_iso = move_tensor(
+            get_init_vox2vox(
+                src_p.float(),
+                trg_p.float(),
+                saffine=src_reg_affine.float(),
+                taffine=trg_reg_affine.float(),
+                init_type=resolved_init_type,
+            ),
+            device=src.device,
+            dtype=src.dtype,
         )
-        trg_affine_for_pyramid = (
-            trg_affine if trg_affine is not None else torch.eye(4, dtype=trg.dtype, device=trg.device)
-        )
-        shared_limits = get_pyramid_limits(src.shape, trg.shape, minsize=min_voxels, maxsize=max_voxels)
-        pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src, src_affine_for_pyramid, limits=shared_limits)
-        pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg, trg_affine_for_pyramid, limits=shared_limits)
-        src_mask_levels = (
-            build_binary_mask_pyramid(
-                (src_mask > 0).float(),
-                [tuple(int(v) for v in level.shape) for level in pyramid_src],
-            )
-            if src_mask is not None
-            else None
-        )
-        trg_mask_levels = (
-            build_binary_mask_pyramid(
-                (trg_mask > 0).float(),
-                [tuple(int(v) for v in level.shape) for level in pyramid_trg],
-            )
-            if trg_mask is not None
-            else None
-        )
-        if initial_transform is not None:
-            T_iso = move_tensor(initial_transform, device=src.device, dtype=src.dtype)
-        else:
-            T_iso = move_tensor(
-                get_init_vox2vox(
-                    src.float(),
-                    trg.float(),
-                    saffine=src_affine_for_pyramid,
-                    taffine=trg_affine_for_pyramid,
-                    init_type=resolved_init_type,
-                ),
-                device=src.device,
-                dtype=src.dtype,
-            )
-            if verbose:
-                t = T_iso[:3, 3].tolist()
-                logger.info("%s initialization: [%.6f, %.6f, %.6f]", resolved_init_type, t[0], t[1], t[2])
-        Rsrc = torch.eye(4, dtype=torch.float32)
-        Rtrg = torch.eye(4, dtype=torch.float32)
-        iso_affine = trg_affine.detach().cpu().numpy() if trg_affine is not None else None
-        src_reg_affine = src_affine_for_pyramid
-        trg_reg_affine = trg_affine_for_pyramid
+        if verbose:
+            t = T_iso[:3, 3].tolist()
+            logger.info("%s initialization: [%.6f, %.6f, %.6f]", resolved_init_type, t[0], t[1], t[2])
+
+    shared_limits = get_pyramid_limits(src_p.shape, trg_p.shape, minsize=min_voxels, maxsize=max_voxels)
+    pyramid_src, pyramid_src_affines = build_gaussian_pyramid(src_p, src_reg_affine.float(), limits=shared_limits)
+    pyramid_trg, pyramid_trg_affines = build_gaussian_pyramid(trg_p, trg_reg_affine.float(), limits=shared_limits)
+    src_mask_levels = (
+        build_binary_mask_pyramid(prepared.src_mask, [tuple(int(v) for v in level.shape) for level in pyramid_src])
+        if prepared.src_mask is not None
+        else None
+    )
+    trg_mask_levels = (
+        build_binary_mask_pyramid(prepared.trg_mask, [tuple(int(v) for v in level.shape) for level in pyramid_trg])
+        if prepared.trg_mask is not None
+        else None
+    )
+    iso_affine = prepared.trg_affine.float()
 
     if not pyramid_src or not pyramid_trg:
         raise ValueError(
@@ -552,8 +467,7 @@ def register_irls_pyramid(
         trg_reg_affine,
     )
 
-    if isotropic:
-        T = Rtrg.to(device=T.device, dtype=T.dtype) @ T @ torch.inverse(Rsrc.to(device=T.device, dtype=T.dtype))
+    T = prepared.to_original_v2v(T)
 
     if outliers_name is not None:
         _save_outlier_map(all_info, outliers_name, verbose=verbose)

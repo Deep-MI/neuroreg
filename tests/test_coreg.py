@@ -147,47 +147,41 @@ class TestRegisterPyramidSynthetic:
             self,
             monkeypatch: pytest.MonkeyPatch,
     ):
-        img = _make_img(shape=(16, 16, 16))
-        rsrc = torch.tensor(
-            [[2.0, 0.0, 0.0, 0.5], [0.0, 2.0, 0.0, 1.0], [0.0, 0.0, 2.0, -0.5], [0.0, 0.0, 0.0, 1.0]],
-            dtype=torch.float32,
-        )
-        rtrg = torch.tensor(
-            [[3.0, 0.0, 0.0, -1.0], [0.0, 3.0, 0.0, 0.25], [0.0, 0.0, 3.0, 2.0], [0.0, 0.0, 0.0, 1.0]],
-            dtype=torch.float32,
-        )
+        # The optimizer works on the prepared isotropic grids; an identity there
+        # must come back as the voxel transform between the original grids.
+        from neuroreg.imreg.prepare import prepare_pair
 
-        def fake_resample_isotropic(_img, _isosize, mode="cubic"):
-            _ = mode
-            return (
-                torch.ones((16, 16, 16), dtype=torch.float32),
-                torch.eye(4, dtype=torch.float32),
-                rsrc if _img is img else rtrg,
-            )
+        src = nib.Nifti1Image(_make_blob((16, 16, 16)), np.diag([2.0, 2.0, 2.0, 1.0]))
+        trg = nib.Nifti1Image(_make_blob((12, 12, 12)), np.diag([3.0, 3.0, 3.0, 1.0]))
 
         def fake_register_level(simg, timg, **kwargs):
             _ = simg, timg, kwargs
             return torch.eye(4, dtype=torch.float64), [], None
 
-        image_map_module = importlib.import_module("neuroreg.image.map")
-        monkeypatch.setattr(image_map_module, "resample_isotropic", fake_resample_isotropic)
         monkeypatch.setattr("neuroreg.imreg.gd.register_level", fake_register_level)
 
         v2v = register_gd_pyramid(
-            img,
-            img.__class__(img.get_fdata(), img.affine.copy()),
+            src,
+            trg,
             return_v2v=True,
             init_type="header",
             symmetric=False,
             isotropic=True,
             n=1,
-            min_voxels=16,
+            min_voxels=8,
             max_voxels=16,
             device="cpu",
         )
 
-        expected = rtrg.double() @ torch.inverse(rsrc.double())
-        assert torch.allclose(v2v, expected)
+        prepared = prepare_pair(
+            torch.from_numpy(_make_blob((16, 16, 16))),
+            torch.from_numpy(_make_blob((12, 12, 12))),
+            src.affine,
+            trg.affine,
+            symmetric=False,
+        )
+        expected = prepared.trg_to_original @ torch.inverse(prepared.src_to_original)
+        assert torch.allclose(v2v, expected, atol=1e-5)
 
     def test_register_pyramid_uses_init_lta_for_first_directed_level(self, monkeypatch: pytest.MonkeyPatch):
         seen_v2v_init: list[torch.Tensor | None] = []
@@ -1177,3 +1171,29 @@ class TestRegisterPyramidNewLosses:
         _, losses, _ = register_level(src, trg, dof=6, init_type="header", n=15,
                                       loss_name="ncc", device="cpu")
         assert losses[0] >= losses[-1]
+
+
+@pytest.mark.parametrize("symmetric", [True, False])
+def test_gd_coreg_registers_images_of_opposite_handedness(symmetric):
+    # The same anatomy stored LIA and as RAS: the truth is identity. The
+    # symmetric halfway square root used to diverge on the voxel transform with
+    # determinant -1 between such grids (78 deg, 1e12 mm on a real scan).
+    from scipy.ndimage import gaussian_filter
+
+    from neuroreg import coreg
+
+    rng = np.random.default_rng(3)
+    data = gaussian_filter(rng.random((32, 32, 32)).astype(np.float32), 2.0)
+    data[data < np.percentile(data, 40)] = 0.0
+    lia = np.array([[-2.0, 0, 0, 30], [0, 0, 2.0, -34], [0, -2.0, 0, 28], [0, 0, 0, 1]])
+    src = nib.Nifti1Image(data, lia)
+    ornt = nib.orientations.ornt_transform(
+        nib.orientations.io_orientation(lia), nib.orientations.axcodes2ornt(("R", "A", "S"))
+    )
+    trg = src.as_reoriented(ornt)
+
+    r2r = coreg(src, trg, method="gd", symmetric=symmetric, init_type="header", device="cpu")
+    r2r = np.asarray(r2r.detach().cpu().numpy() if hasattr(r2r, "detach") else r2r, dtype=np.float64)
+
+    assert r2r[:3, :3] == pytest.approx(np.eye(3), abs=5e-3)
+    assert r2r[:3, 3] == pytest.approx(np.zeros(3), abs=0.2)
